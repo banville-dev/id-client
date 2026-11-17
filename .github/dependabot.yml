@@ -1,0 +1,16 @@
+# Grouped, monthly: one PR per ecosystem. CI runs the checks on each.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: monthly }
+    groups:
+      actions: { patterns: ["*"] }
+
+  - package-ecosystem: pip   # reads pyproject.toml + poetry.lock
+    directory: /
+    schedule: { interval: monthly }
+    groups:
+      python:
+        patterns: ["*"]
+        update-types: [minor, patch]

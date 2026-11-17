@@ -2,6 +2,8 @@
 name = "banville-id"
 version = "0.1.0"
 description = "The apps' side of id.banville.dev: a FastAPI sign-in router and the ID token checks"
+readme = "README.md"
+license = "MIT"
 requires-python = ">=3.13"
 dependencies = [
     "pyjwt[crypto]>=2.10",
@@ -9,8 +11,40 @@ dependencies = [
     "fastapi>=0.115",
 ]
 
+[dependency-groups]
+dev = [
+    "pytest>=9.2",
+    "ruff>=0.17",
+    "mypy>=2.4",
+]
+
 [tool.poetry]
 packages = [{ include = "banville_id" }]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = [
+    # Starlette's TestClient prefers httpx2; httpx works the same for these tests.
+    "ignore:Using `httpx` with `starlette.testclient` is deprecated",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "ASYNC", "RUF"]
+ignore = [
+    "S101",   # assert is how pytest tests (and narrows types in the router)
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S105", "S106"]
+
+[tool.mypy]
+strict = true
+python_version = "3.13"
+packages = ["banville_id"]
 
 [build-system]
 requires = ["poetry-core>=2.0"]

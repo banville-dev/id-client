@@ -1,15 +1,19 @@
 # banville-id
 
-The apps' side of [id](../README.md): a FastAPI router that signs people in through
-`id.banville.dev`, and every check on what id sends back. The checks live here and nowhere
-else; an app never verifies an ID token by itself.
+The apps' side of id, the single sign-on service at `id.banville.dev` (passkeys, and a small
+subset of OpenID Connect with re-confirmation on demand): a FastAPI router that signs people in
+through it, and every check on what it sends back. The checks live here and nowhere else; an
+app never verifies an ID token by itself.
+
+id itself is in a private repo; this package is public so the apps install it without
+credentials. It holds no secrets: each app's client secret is in that app's configuration.
 
 ## Install
 
-From the repo, by tag (the tags are `client-vX.Y.Z`):
+From this repo, by tag (the tags are `vX.Y.Z`, the package's version):
 
 ```bash
-poetry add "git+ssh://git@github.com/banville-dev/id.git@client-v0.1.0#subdirectory=client"
+poetry add "git+https://github.com/banville-dev/id-client.git@v0.1.0"
 ```
 
 It needs `pyjwt[crypto]`, `httpx` and `fastapi`.
@@ -82,5 +86,18 @@ client secret, `HttpOnly`, `SameSite=Lax`, 10 minutes, used once.
 
 ## Develop
 
-Its tests run with id's (`poetry run pytest` at the repo root): `client/tests/` against a fake
-id, and `backend/tests/test_client_package.py` against the real one.
+```bash
+poetry install
+poetry run pytest                 # against a fake id
+poetry run ruff check . && poetry run ruff format --check . && poetry run mypy
+```
+
+id's own suite runs this package against the real id (`backend/tests/test_client_package.py`
+there, with the released tag as a dev dependency).
+
+A release: bump `version` in `pyproject.toml`, commit, tag `v<version>` and push the tag; CI
+checks the tag matches. Then the apps (and id's dev dependency) move to the new tag.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE).
