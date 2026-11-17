@@ -1,0 +1,17 @@
+[project]
+name = "banville-id"
+version = "0.1.0"
+description = "The apps' side of id.banville.dev: a FastAPI sign-in router and the ID token checks"
+requires-python = ">=3.13"
+dependencies = [
+    "pyjwt[crypto]>=2.10",
+    "httpx>=0.28",
+    "fastapi>=0.115",
+]
+
+[tool.poetry]
+packages = [{ include = "banville_id" }]
+
+[build-system]
+requires = ["poetry-core>=2.0"]
+build-backend = "poetry.core.masonry.api"
