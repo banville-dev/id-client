@@ -13,7 +13,7 @@ credentials. It holds no secrets: each app's client secret is in that app's conf
 From this repo, by tag (the tags are `vX.Y.Z`, the package's version):
 
 ```bash
-poetry add "git+https://github.com/banville-dev/id-client.git@v0.1.1"
+poetry add "git+https://github.com/banville-dev/id-client.git@v0.2.0"
 ```
 
 It needs `pyjwt[crypto]`, `httpx` and `fastapi`.
@@ -49,24 +49,35 @@ async def current_subject(request):
     return ...  # the `sub` of the user signed in to the app now, or None
 
 
+async def on_logout(request, logout):
+    # id says the id session logout.sid ended: end the app sessions opened with that sid
+    # (store identity.sid with the session in on_sign_in).
+    ...
+
+
 app.include_router(
     sign_in_router(
         id_client,
         on_sign_in=on_sign_in,
         on_reconfirm=on_reconfirm,
         current_subject=current_subject,
+        on_logout=on_logout,
     )
 )
 ```
 
+Then give id the logout route: `python -m id.clients logout-uri <app>
+http://<app>_<app>:8000/auth/backchannel-logout` (the app's service on the gateway network).
+
 | Route | |
 |---|---|
 | `GET /auth/login?next=/path` | Off to id; back at `next` (a path on the app, else `/`) once signed in |
-| `GET /auth/reconfirm?next=/path` | Off to id with `max_age=0&prompt=login`: id asks for the passkey whatever its session. 401 when nobody is signed in to the app |
+| `GET /auth/reconfirm?next=/path` | Off to id with `max_age=0&prompt=login`: id asks for the passkey whatever its session. 401 when nobody is signed in to the app. With `&popup=<value>` (8 to 64 of `A-Za-z0-9_-`, the page's own random value), the way back adds `id_popup=<value>` to the address, success or error: a page opened in a popup tells its opener and closes |
+| `POST /auth/backchannel-logout` | With `on_logout`: id posts `logout_token` here when an id session ends; the token is checked, then `on_logout(request, Logout(sid, sub))`. 400 for a bad one. No cookie, no Origin: id's server calls it |
 | `GET /auth/callback` | id comes back here: the checks, then `on_sign_in` or `on_reconfirm`. A refusal goes to `on_error` (default: a plain 400 with the code) |
 
 `Identity` has `sub` (key the app's users on it), `username`, `name`, `auth_time`, `reconfirmed`,
-`next` and the raw `claims`.
+`next`, `sid` (the id session; store it with the app's session for logout) and the raw `claims`.
 
 ## What it checks
 
@@ -83,6 +94,10 @@ client secret, `HttpOnly`, `SameSite=Lax`, 10 minutes, used once.
   30 seconds of leeway; the transaction's `nonce`; `sub` and `auth_time` present.
 - A re-confirmation: `auth_time` after the request started (5 seconds of slack) and at most
   5 minutes ago, by the same `sub` that asked, still signed in to the app at the callback.
+- A logout token (OIDC Back-Channel Logout): ES256 and `typ: logout+jwt` (an ID token never
+  passes for one), a key from id's `/jwks`, `iss`, `aud` exactly this client, `iat` at most 2
+  minutes old (30 seconds of leeway), `exp`, the logout event, a `sid`, no `nonce`, and a `jti`
+  not seen before (kept in memory until it would be too old anyway).
 
 ## Develop
 

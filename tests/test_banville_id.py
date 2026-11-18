@@ -487,3 +487,196 @@ class TestReconfirming:
 def test_the_secret_is_required():
     with pytest.raises(ValueError):
         IdClient(ISSUER, "app", "", REDIRECT)
+
+
+LOGOUT_EVENT = "http://schemas.openid.net/event/backchannel-logout"
+
+
+def logout_token(fake, typ="logout+jwt", **claims):
+    """A logout token from the fake id, with `claims` over the right ones (None removes one)."""
+    now = int(time.time())
+    good = {
+        "iss": ISSUER,
+        "aud": "app",
+        "iat": now,
+        "exp": now + 120,
+        "jti": secrets.token_urlsafe(8),
+        "sub": SUB,
+        "sid": "the-sid",
+        "events": {LOGOUT_EVENT: {}},
+    }
+    good.update(claims)
+    good = {k: v for k, v in good.items() if v is not None}
+    return fake.key.sign(good, typ=typ)
+
+
+class LogoutApp:
+    """An app that mounts the router with `on_logout`."""
+
+    def __init__(self, id_client):
+        self.logouts: list = []
+
+        async def on_sign_in(request, identity, response):
+            return None
+
+        async def on_logout(request, logout):
+            self.logouts.append(logout)
+
+        app = FastAPI()
+        app.include_router(sign_in_router(id_client, on_sign_in=on_sign_in, on_logout=on_logout))
+        self.server = TestClient(app, base_url=APP)
+
+    def post(self, token, **kwargs):
+        return self.server.post("/auth/backchannel-logout", data={"logout_token": token}, **kwargs)
+
+
+@pytest.fixture
+def logout_app(id_client):
+    return LogoutApp(id_client)
+
+
+class TestBackchannelLogout:
+    def test_a_good_logout_token(self, logout_app, fake):
+        r = logout_app.post(logout_token(fake))
+        assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
+        [logout] = logout_app.logouts
+        assert logout.sid == "the-sid" and logout.sub == SUB
+
+    def test_application_typ_is_fine_too(self, logout_app, fake):
+        assert logout_app.post(logout_token(fake, typ="application/logout+jwt")).status_code == 200
+
+    @pytest.mark.parametrize(
+        "claims",
+        [
+            {"iss": "https://evil.test"},
+            {"aud": "another-app"},
+            {"aud": ["app", "another-app"]},
+            {"events": None},
+            {"events": {"http://example.test/other": {}}},
+            {"events": {LOGOUT_EVENT: "yes"}},
+            {"nonce": "x"},
+            {"sid": None},
+            {"sid": ""},
+            {"sub": 42},
+            {"jti": None},
+            {"iat": None},
+            {"exp": None},
+            {"exp": int(time.time()) - 600},
+            {"iat": int(time.time()) - 600, "exp": int(time.time()) + 60},
+        ],
+        ids=lambda c: ",".join(f"{k}={'time' if isinstance(v, int) else v}" for k, v in c.items()),
+    )
+    def test_wrong_claims(self, logout_app, fake, claims):
+        r = logout_app.post(logout_token(fake, **claims))
+        assert r.status_code == 400 and r.json()["error"] == "invalid_request"
+        assert not logout_app.logouts
+
+    def test_an_id_token_is_not_a_logout_token(self, logout_app, fake):
+        """Same key, same issuer and audience: the typ (and the missing event) still refuse it."""
+        assert logout_app.post(logout_token(fake, typ="JWT")).status_code == 400
+        now = int(time.time())
+        id_token = fake.key.sign(
+            {
+                "iss": ISSUER,
+                "sub": SUB,
+                "aud": "app",
+                "iat": now,
+                "exp": now + 300,
+                "auth_time": now,
+                "nonce": "n",
+                "sid": "the-sid",
+            },
+            typ="JWT",
+        )
+        assert logout_app.post(id_token).status_code == 400
+        assert not logout_app.logouts
+
+    def test_another_key(self, logout_app, fake):
+        stranger = Key(kid=fake.key.kid)
+        token = stranger.sign(
+            jwt.decode(logout_token(fake), options={"verify_signature": False}), typ="logout+jwt"
+        )
+        assert logout_app.post(token).status_code == 400
+
+    @pytest.mark.parametrize("alg", ["none", "HS256"])
+    def test_other_algorithms(self, logout_app, fake, alg):
+        claims = jwt.decode(logout_token(fake), options={"verify_signature": False})
+        if alg == "none":
+            token = jwt.encode(claims, None, algorithm="none", headers={"typ": "logout+jwt"})
+        else:
+            pem = fake.key.private.public_key().public_bytes(
+                serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+            )
+            token = jwt.encode(
+                claims,
+                hashlib.sha256(pem).digest(),
+                algorithm="HS256",
+                headers={"kid": fake.key.kid, "typ": "logout+jwt"},
+            )
+        assert logout_app.post(token).status_code == 400
+
+    def test_used_once(self, logout_app, fake):
+        token = logout_token(fake)
+        assert logout_app.post(token).status_code == 200
+        assert logout_app.post(token).status_code == 400
+        assert len(logout_app.logouts) == 1
+
+    def test_a_form_with_one_token(self, logout_app, fake):
+        token = logout_token(fake)
+        r = logout_app.server.post("/auth/backchannel-logout", json={"logout_token": token})
+        assert r.status_code == 400
+        r = logout_app.server.post(
+            "/auth/backchannel-logout",
+            content=f"logout_token={token}&logout_token={token}",
+            headers={"content-type": "application/x-www-form-urlencoded"},
+        )
+        assert r.status_code == 400
+        assert not logout_app.logouts
+
+    def test_no_route_without_on_logout(self, app, fake):
+        r = app.browser.post("/auth/backchannel-logout", data={"logout_token": logout_token(fake)})
+        assert r.status_code in (404, 405)
+
+
+class TestSid:
+    def test_the_identity_carries_the_sid(self, app, fake):
+        assert app.callback(fake.code(app.start(), sid="s-1")).status_code == 303
+        assert app.signed_in[0].sid == "s-1"
+
+    def test_none_without_one(self, app, fake):
+        app.callback(fake.code(app.start()))
+        assert app.signed_in[0].sid is None
+
+
+class TestPopup:
+    REF = "a1b2c3d4e5f6g7h8"
+
+    def signed_in(self, app, fake):
+        app.callback(fake.code(app.start()))
+        return app
+
+    def test_comes_back_with_its_value(self, app, fake):
+        app = self.signed_in(app, fake)
+        location = app.start("/auth/reconfirm", next="/notes/1?tab=x", popup=self.REF)
+        r = app.callback(fake.code(location))
+        assert r.status_code == 303
+        assert r.headers["location"] == f"/notes/1?tab=x&id_popup={self.REF}"
+        assert app.reconfirmed
+
+    def test_an_error_comes_back_with_it_too(self, app, fake):
+        app = self.signed_in(app, fake)
+        location = app.start("/auth/reconfirm", popup=self.REF)
+        old = int(time.time()) - 3600
+        r = app.callback(fake.code(location, auth_time=old))
+        # plain_error answers 400 without a Location: nothing to add to, nothing broken.
+        assert refused(r, "reconfirm_stale") and "location" not in r.headers
+
+    @pytest.mark.parametrize("ref", ["short", "has spaces in it", "<script>alert(1)</script>"])
+    def test_a_value_that_isnt_one_is_ignored(self, app, fake, ref):
+        app = self.signed_in(app, fake)
+        r = app.callback(fake.code(app.start("/auth/reconfirm", next="/x", popup=ref)))
+        assert r.headers["location"] == "/x"
+
+    def test_only_for_a_reconfirmation(self, app, fake):
+        r = app.callback(fake.code(app.start("/auth/login", next="/x", popup=self.REF)))
+        assert r.headers["location"] == "/x"

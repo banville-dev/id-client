@@ -10,12 +10,17 @@ and the callback) and the callback's parameters. `IdClient.complete` turns the t
   `exp` and `iat` (30 seconds of leeway), the transaction's `nonce`, `auth_time` present;
 - a re-confirmation also needs a passkey check made after the transaction started and at most
   five minutes ago, by the user who asked for it.
+
+A **logout token** (OIDC Back-Channel Logout, posted by id when an id session ends) goes through
+`IdClient.verify_logout_token`: ES256 with `typ: logout+jwt`, signed by id, `iss`, `aud`, fresh
+`iat`, the logout event, a `sid`, no `nonce`, and a `jti` not seen before.
 """
 
 import base64
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import time
 from dataclasses import asdict, dataclass, field
@@ -30,6 +35,10 @@ TRANSACTION_TTL = 600  # between the redirect to id and the callback
 RECONFIRM_MAX_AGE = 300  # a re-confirmation's passkey check is at most this old
 JWKS_TTL = 300  # id serves /jwks with max-age 300
 JWKS_REFETCH = 60  # an unknown kid fetches /jwks again at most this often
+LOGOUT_MAX_AGE = 120  # a logout token's iat is at most this old (plus LEEWAY)
+LOGOUT_EVENT = "http://schemas.openid.net/event/backchannel-logout"
+# The page's own random value for a popup re-confirmation, echoed back as `id_popup`.
+POPUP_REF = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 
 
 def _same(a: str, b: str) -> bool:
@@ -55,6 +64,17 @@ class Identity:
     reconfirmed: bool  # a re-confirmation (max_age=0) that passed its checks
     next: str  # where the app sends the browser afterwards (a path on the app)
     claims: dict[str, Any] = field(repr=False)
+    # The id session behind it: a logout token names it when that session ends. Store it with
+    # the app's session.
+    sid: str | None = None
+
+
+@dataclass(frozen=True)
+class Logout:
+    """A verified logout token: the id session `sid` (of user `sub`) has ended."""
+
+    sid: str
+    sub: str | None
 
 
 @dataclass(frozen=True)
@@ -66,10 +86,16 @@ class Transaction:
     next: str = "/"
     reconfirm: bool = False
     subject: str | None = None  # who asked for the re-confirmation
+    popup: str | None = None  # a popup re-confirmation: the page's value, echoed as `id_popup`
 
     @classmethod
     def new(
-        cls, next: str = "/", *, reconfirm: bool = False, subject: str | None = None
+        cls,
+        next: str = "/",
+        *,
+        reconfirm: bool = False,
+        subject: str | None = None,
+        popup: str | None = None,
     ) -> "Transaction":
         if reconfirm and not subject:
             raise ValueError("a re-confirmation is for a signed-in user")
@@ -81,6 +107,7 @@ class Transaction:
             next=safe_next(next),
             reconfirm=reconfirm,
             subject=subject,
+            popup=popup if reconfirm and popup and POPUP_REF.match(popup) else None,
         )
 
 
@@ -132,6 +159,7 @@ class IdClient:
         ).digest()
         self._jwks: dict[str, jwt.PyJWK] = {}
         self._jwks_at = 0.0  # time.monotonic() of the last fetch
+        self._logout_jtis: dict[str, float] = {}  # jti → when it can be forgotten
 
     async def aclose(self) -> None:
         await self.http.aclose()
@@ -196,6 +224,7 @@ class IdClient:
             reconfirmed=tx.reconfirm,
             next=tx.next,
             claims=claims,
+            sid=claims["sid"] if isinstance(claims.get("sid"), str) and claims["sid"] else None,
         )
 
     async def _exchange(self, code: str, verifier: str) -> str:
@@ -262,6 +291,60 @@ class IdClient:
         if auth_time > time.time() + LEEWAY:
             raise IdError("invalid_token", "auth_time is in the future")
         return claims
+
+    # The logout token.
+
+    async def verify_logout_token(self, token: str) -> Logout:
+        try:
+            header = jwt.get_unverified_header(token)
+        except jwt.InvalidTokenError as exc:
+            raise IdError("invalid_token", str(exc)) from exc
+        if header.get("alg") != "ES256" or not isinstance(header.get("kid"), str):
+            raise IdError("invalid_token", "not an ES256 token with a kid")
+        # Explicit typing, so an ID token never passes for a logout token (§2.4).
+        if str(header.get("typ", "")).lower() not in ("logout+jwt", "application/logout+jwt"):
+            raise IdError("invalid_token", "not a logout token")
+        key = await self._key(header["kid"])
+        try:
+            claims: dict[str, Any] = jwt.decode(
+                token,
+                key,
+                algorithms=["ES256"],
+                audience=self.client_id,
+                issuer=self.issuer,
+                leeway=LEEWAY,
+                options={"require": ["iss", "aud", "iat", "exp", "jti", "events"]},
+            )
+        except jwt.InvalidTokenError as exc:
+            raise IdError("invalid_token", str(exc)) from exc
+        if claims["aud"] != self.client_id:
+            raise IdError("invalid_token", "the audience is not this client alone")
+        events = claims["events"]
+        if not isinstance(events, dict) or not isinstance(events.get(LOGOUT_EVENT), dict):
+            raise IdError("invalid_token", "not a logout event")
+        if "nonce" in claims:
+            raise IdError("invalid_token", "a logout token has no nonce")
+        iat = claims["iat"]
+        if (
+            not isinstance(iat, int)
+            or isinstance(iat, bool)
+            or iat < time.time() - (LOGOUT_MAX_AGE + LEEWAY)
+        ):
+            raise IdError("invalid_token", "too old")
+        sid, sub = claims.get("sid"), claims.get("sub")
+        if not isinstance(sid, str) or not sid:
+            raise IdError("invalid_token", "no sid")
+        if sub is not None and (not isinstance(sub, str) or not sub):
+            raise IdError("invalid_token", "a bad sub")
+        jti = claims["jti"]
+        if not isinstance(jti, str) or not jti:
+            raise IdError("invalid_token", "no jti")
+        now = time.time()
+        self._logout_jtis = {j: t for j, t in self._logout_jtis.items() if t > now}
+        if jti in self._logout_jtis:
+            raise IdError("invalid_token", "this logout token was already used")
+        self._logout_jtis[jti] = now + LOGOUT_MAX_AGE + 2 * LEEWAY
+        return Logout(sid=sid, sub=sub)
 
     async def _key(self, kid: str) -> jwt.PyJWK:
         now = time.monotonic()
