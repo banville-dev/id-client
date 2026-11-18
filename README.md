@@ -13,7 +13,7 @@ credentials. It holds no secrets: each app's client secret is in that app's conf
 From this repo, by tag (the tags are `vX.Y.Z`, the package's version):
 
 ```bash
-poetry add "git+https://github.com/banville-dev/id-client.git@v0.2.0"
+poetry add "git+https://github.com/banville-dev/id-client.git@v0.2.1"
 ```
 
 It needs `pyjwt[crypto]`, `httpx` and `fastapi`.
@@ -78,6 +78,30 @@ http://<app>_<app>:8000/auth/backchannel-logout` (the app's service on the gatew
 
 `Identity` has `sub` (key the app's users on it), `username`, `name`, `auth_time`, `reconfirmed`,
 `next`, `sid` (the id session; store it with the app's session for logout) and the raw `claims`.
+
+## Testing an app
+
+`banville_id.testing.FakeId` stands in for id in an app's own tests (it signs whatever it's
+told to; nothing in production imports it):
+
+```python
+from banville_id.testing import FakeId
+
+fake = FakeId(client_id="knowledge")      # issuer https://id.test, a fixed sub and sid
+app = create_app(..., id_url=fake.issuer, id_client_secret="x", id_subject=fake.sub,
+                 id_transport=fake.transport())
+r = browser.get("/auth/login")
+browser.get("/auth/callback", params=fake.callback(r.headers["location"]))   # signed in
+fake.callback(location, auth_time=..., sub=...)   # claims over the good ones (None removes one)
+fake.logout_token(sid)                            # what id posts to /auth/backchannel-logout
+```
+
+For a browser test, run it as a server and point the app's id URL at it; its `/authorize`
+signs the owner in at once and sends the browser back:
+
+```bash
+python -m banville_id.testing --port 8099 --client-id knowledge [--sub <sub>]
+```
 
 ## What it checks
 
