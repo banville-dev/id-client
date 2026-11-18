@@ -32,6 +32,11 @@ JWKS_TTL = 300  # id serves /jwks with max-age 300
 JWKS_REFETCH = 60  # an unknown kid fetches /jwks again at most this often
 
 
+def _same(a: str, b: str) -> bool:
+    """Constant-time equality for any text (compare_digest refuses non-ASCII strings)."""
+    return hmac.compare_digest(a.encode(), b.encode())
+
+
 class IdError(Exception):
     """A sign-in that must not go through. `code` is id's OIDC error (`access_denied`,
     `login_required`...) or one of this package's (`state_mismatch`, `invalid_token`...)."""
@@ -171,7 +176,7 @@ class IdClient:
     # The callback.
 
     async def complete(self, tx: Transaction, params: dict[str, str]) -> Identity:
-        if not hmac.compare_digest(params.get("state", ""), tx.state):
+        if not _same(params.get("state", ""), tx.state):
             raise IdError("state_mismatch", "the callback is not for this browser's sign-in")
         if params.get("iss") != self.issuer:
             raise IdError("issuer_mismatch", "the callback does not come from id")
@@ -247,7 +252,7 @@ class IdClient:
         # id issues a single audience; anything else is not a token for this app alone.
         if claims["aud"] != self.client_id:
             raise IdError("invalid_token", "the audience is not this client alone")
-        if not isinstance(claims["nonce"], str) or not hmac.compare_digest(claims["nonce"], nonce):
+        if not isinstance(claims["nonce"], str) or not _same(claims["nonce"], nonce):
             raise IdError("invalid_token", "the nonce belongs to another sign-in")
         if not isinstance(claims["sub"], str) or not claims["sub"]:
             raise IdError("invalid_token", "no subject")

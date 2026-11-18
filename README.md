@@ -13,7 +13,7 @@ credentials. It holds no secrets: each app's client secret is in that app's conf
 From this repo, by tag (the tags are `vX.Y.Z`, the package's version):
 
 ```bash
-poetry add "git+https://github.com/banville-dev/id-client.git@v0.1.0"
+poetry add "git+https://github.com/banville-dev/id-client.git@v0.1.1"
 ```
 
 It needs `pyjwt[crypto]`, `httpx` and `fastapi`.

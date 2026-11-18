@@ -241,6 +241,11 @@ class TestTheCallback:
         params.pop("state")
         assert refused(app.callback(params), "no_transaction")  # the first try used it up
 
+    def test_a_state_that_isnt_ascii(self, app, fake):
+        """Compared as bytes: compare_digest raises on non-ASCII text, which would be a 500."""
+        params = fake.code(app.start())
+        assert refused(app.callback({**params, "state": "é" * 32}), "state_mismatch")
+
     def test_no_state(self, app, fake):
         params = fake.code(app.start())
         params.pop("state")
@@ -316,6 +321,7 @@ class TestTheToken:
             {"iat": int(time.time()) + 600},
             {"iat": None},
             {"nonce": "another-sign-in"},
+            {"nonce": "é"},
             {"nonce": None},
             {"auth_time": None},
             {"auth_time": "yesterday"},
