@@ -7,14 +7,14 @@ license = "MIT"
 requires-python = ">=3.13"
 dependencies = [
     "pyjwt[crypto]>=2.10",
-    "httpx>=0.28",
-    "fastapi>=0.115",
+    "httpx>=0.29.0",
+    "fastapi>=0.165.0",
 ]
 
 [dependency-groups]
 dev = [
     "pytest>=9.2",
-    "ruff>=0.17",
+    "ruff>=0.17.6",
     "mypy>=2.4",
 ]
 
